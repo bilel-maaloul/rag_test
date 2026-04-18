@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RAG LLM Test Frontend</title>
+    <style>
+        body { font-family: Arial, sans-serif; background: #f4f4f4; margin: 0; padding: 0; }
+        .container { max-width: 600px; margin: 40px auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        h1 { text-align: center; color: #333; }
+        label { display: block; margin-bottom: 8px; color: #555; }
+        textarea { width: 100%; min-height: 80px; margin-bottom: 16px; padding: 8px; border-radius: 4px; border: 1px solid #ccc; }
+        button { background: #0078d7; color: #fff; border: none; padding: 10px 24px; border-radius: 4px; cursor: pointer; font-size: 16px; }
+        button:hover { background: #005fa3; }
+        .response { margin-top: 24px; padding: 16px; background: #f0f8ff; border-radius: 4px; min-height: 40px; }
+        .documents { margin-top: 24px; }
+        .doc-item { background: #fff3cd; margin-bottom: 12px; padding: 12px; border-radius: 4px; border-left: 4px solid #ffc107; }
+        .doc-title { font-weight: bold; color: #856404; }
+        .doc-score { margin-top: 8px; font-size: 12px; color: #666; }
+        .score-bar { height: 8px; background: #ddd; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+        .score-fill { height: 100%; background: linear-gradient(to right, #28a745, #ffc107); }
+        .relevance-banner { margin-top: 16px; padding: 12px 16px; border-radius: 6px; font-weight: bold; text-align: center; }
+        .relevance-ok { background: #d4edda; color: #155724; border: 1px solid #28a745; }
+        .relevance-bad { background: #f8d7da; color: #721c24; border: 1px solid #dc3545; }
+        .badge { display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 11px; font-weight: bold; margin-left: 8px; }
+        .badge-very { background: #28a745; color: #fff; }
+        .badge-rel { background: #17a2b8; color: #fff; }
+        .badge-weak { background: #ffc107; color: #333; }
+        .badge-no { background: #dc3545; color: #fff; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Test RAG LLM Model</h1>
+        <form id="queryForm">
+            <label for="query">Enter your question:</label>
+            <textarea id="query" name="query" required></textarea>
+            <button type="submit">Ask</button>
+        </form>
+        <div class="response" id="response"></div>
+        <div class="documents" id="documents"></div>
+    </div>
+    <script>
+        function escapeHtml(text) {
+            if (!text) return '';
+            return text.replace(/[&<>"']/g, function(m) {
+                return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#039;"}[m];
+            });
+        }
+
+        document.getElementById('queryForm').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const query = document.getElementById('query').value;
+            document.getElementById('response').textContent = 'Loading...';
+            document.getElementById('documents').innerHTML = '';
+            try {
+                const res = await fetch('/ask', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ query })
+                });
+
+                const contentType = res.headers.get('content-type') || '';
+                let data;
+                if (contentType.includes('application/json')) {
+                    data = await res.json();
+                } else {
+                    const text = await res.text();
+                    document.getElementById('response').textContent = 'Server error: ' + text;
+                    return;
+                }
+
+                if (!res.ok) {
+                    document.getElementById('response').textContent = data.error || data.details || 'Server error';
+                    return;
+                }
+
+                document.getElementById('response').textContent = data.response || 'No response.';
+
+                const badgeClass = (label) => ({
+                    'Very Relevant': 'badge badge-very',
+                    'Relevant': 'badge badge-rel',
+                    'Weakly Related': 'badge badge-weak',
+                    'Not Relevant': 'badge badge-no'
+                }[label] || 'badge badge-no');
+
+                // Display extracted documents
+                if (data.documents && data.documents.length > 0) {
+                    let docsHTML = '';
+
+                    // Top relevance banner
+                    if (data.is_relevant === false) {
+                        const bestPct = (data.best_percent !== null && data.best_percent !== undefined)
+                            ? data.best_percent.toFixed(1) + '%' : 'N/A';
+                        docsHTML += `<div class="relevance-banner relevance-bad">
+                            ⚠ No relevant document found in knowledge base (best similarity: ${bestPct})
+                        </div>`;
+                    } else {
+                        const bestPct = data.best_percent.toFixed(1);
+                        docsHTML += `<div class="relevance-banner relevance-ok">
+                            ✓ Relevant match found — similarity: ${bestPct}%
+                        </div>`;
+                    }
+
+                    docsHTML += '<h3>Extracted Documents (Top 3):</h3>';
+                    data.documents.forEach((doc, index) => {
+                        const cos = (doc.cosine_similarity !== undefined) ? doc.cosine_similarity.toFixed(4) : 'N/A';
+                        const pct = (doc.similarity_percent !== undefined) ? doc.similarity_percent.toFixed(1) : 0;
+                        const label = doc.relevance || 'Not Relevant';
+                        docsHTML += `
+                            <div class="doc-item">
+                                <div class="doc-title">
+                                    Document ${index + 1}
+                                    <span class="${badgeClass(label)}">${label}</span>
+                                </div>
+                                <p>${escapeHtml(doc.content)}</p>
+                                <div class="doc-score">
+                                    Cosine: ${cos} | Similarity: ${pct}%
+                                    <div class="score-bar">
+                                        <div class="score-fill" style="width: ${pct}%;"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    });
+                    document.getElementById('documents').innerHTML = docsHTML;
+                }
+            } catch (err) {
+                document.getElementById('response').textContent = 'Error: ' + err.message;
+            }
+        });
+    </script>
+</body>
+</html>
